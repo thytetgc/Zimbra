@@ -6,9 +6,11 @@
 #      _Personalizar_Webmail --classic  -> aplica so a classica (cores, icone, CSS) com fc skin (sem restart)
 #      _Personalizar_Webmail --favicon  -> so sincroniza os favicons (Modern e classica) com o site (cron diario, sem restart)
 # Fundo do login e favicon do login ficam ONLINE (site.hostlp.com.br).
+# Modern UI: logo do cabecalho (clients/default/assets/logo.svg/.png) trocado pelo logo HostLP (2026-12-01).
 set -u
 IMG_URL="https://site.hostlp.com.br/imagens/zimbra/zimbra_webmail.png"
 ICO_URL="https://site.hostlp.com.br/imagens/zimbra/favicon.ico"
+LOGO_URL="https://site.hostlp.com.br/imagens/zimbra/Logotipo_Novo_130x58.png"
 TITULO="Webmail"
 BOTAO="Acessar"
 WEB=/opt/zimbra/jetty/webapps/zimbra
@@ -48,6 +50,47 @@ sync_favicon() {
   else
     echo "favicon: FALHA no download (mantidos os atuais)"
   fi
+  rm -f "$tmp"
+}
+
+# baixa URL para ARQUIVO (com fallback de DNS publico, como o favicon)
+baixa() {
+  local host ip
+  host=$(echo "$1" | awk -F/ '{print $3}')
+  curl -fsSL "$1" -o "$2" && return 0
+  ip=$(dig +short "$host" @1.1.1.1 | grep -E '^[0-9.]+$' | tail -1)
+  [ -n "$ip" ] && curl -fsSL --resolve "$host:443:$ip" "$1" -o "$2"
+}
+
+# logo do cabecalho do Modern UI: mesma caixa do original (646x159), logo HostLP alinhado a esquerda
+logo_modern() {
+  local A=$MOD/assets tmp f
+  tmp=$(mktemp)
+  if ! baixa "$LOGO_URL" "$tmp" || ! file -b --mime-type "$tmp" | grep -qx 'image/png'; then
+    echo "modern: logo FALHA no download (mantido o atual)"; rm -f "$tmp"; return
+  fi
+  for f in logo.svg logo.svg.gz logo.svg.br logo.png; do [ -f "$A/$f" ] && cp -a "$A/$f" "$BK/modern/"; done
+  python3 - "$tmp" "$A/logo.svg" "$A/logo.png" <<'PYLOGO'
+import base64, struct, sys
+src, svg, png = sys.argv[1], sys.argv[2], sys.argv[3]
+d = open(src, "rb").read(); w, h = struct.unpack(">II", d[16:24])
+W, H = 646, 159
+b64 = base64.b64encode(d).decode()
+open(svg, "w").write(
+  '<?xml version="1.0" encoding="UTF-8"?><svg id="hostlp-logo" xmlns="http://www.w3.org/2000/svg" '
+  'xmlns:xlink="http://www.w3.org/1999/xlink" width="%d" height="%d" viewBox="0 0 %d %d">'
+  '<image x="0" y="0" width="%d" height="%d" preserveAspectRatio="xMinYMid meet" '
+  'href="data:image/png;base64,%s" xlink:href="data:image/png;base64,%s"/></svg>\n' % (W, H, W, H, W, H, b64, b64))
+try:
+    from PIL import Image
+    im = Image.open(src).convert("RGBA"); nw = round(w * H / h)
+    c = Image.new("RGBA", (W, H), (0, 0, 0, 0)); c.paste(im.resize((nw, H), Image.LANCZOS), (0, 0)); c.save(png)
+    print("modern: logo.svg e logo.png ok (origem %dx%d)" % (w, h))
+except Exception as e:
+    print("modern: logo.svg ok (origem %dx%d); logo.png mantido (sem PIL: %s)" % (w, h, type(e).__name__))
+PYLOGO
+  chown zimbra:zimbra "$A/logo.svg" "$A/logo.png"; chmod 644 "$A/logo.svg" "$A/logo.png"
+  gz "$A/logo.svg"
   rm -f "$tmp"
 }
 
@@ -427,16 +470,19 @@ JS
   perl -0pi -e "s{</head>}{<link id=\"hostlp-css\" href=\"/modern/hostlp.css?v=${VC}\" rel=\"stylesheet\"><script id=\"hostlp-js\" src=\"/modern/hostlp.js?v=${VJ}\" defer></script></head>}" "$MODROOT/index.html"
   echo "modern: index.html ->"; grep -oE '<(link|script) id="hostlp-(css|js)"[^>]*>' "$MODROOT/index.html"
 
-  # favicons, recompactacao e revisoes do service worker
+  # logo do cabecalho, favicons, recompactacao e revisoes do service worker
+  logo_modern
   sync_favicon
   for f in "$MOD/config.json" "$MOD/pwa/manifest.json" "$MODROOT/index.html"; do gz "$f"; done
   swrev "/modern/index.html" "$MODROOT/index.html"
   swrev "/modern/clients/default/config.json" "$MOD/config.json"
   swrev "/modern/clients/default/pwa/manifest.json" "$MOD/pwa/manifest.json"
   swrev "/modern/clients/default/assets/favicon.ico" "$MOD/assets/favicon.ico"
+  swrev "/modern/clients/default/assets/logo.svg" "$MOD/assets/logo.svg"
+  swrev "/modern/clients/default/assets/logo.png" "$MOD/assets/logo.png"
   gz "$SW"
   echo "modern: revisoes no sw.js ->"
-  grep -oE '\{url:"/modern/(index\.html|clients/default/(config\.json|pwa/manifest\.json|assets/favicon\.ico))",revision:"[0-9a-f]+"\}' "$SW"
+  grep -oE '\{url:"/modern/(index\.html|clients/default/(config\.json|pwa/manifest\.json|assets/(favicon\.ico|logo\.svg|logo\.png)))",revision:"[0-9a-f]+"\}' "$SW"
 
   # cron diario dos favicons (Modern e classica)
   cat > /etc/cron.d/hostlp-webmail-favicon <<'CRON'
